@@ -12,7 +12,7 @@ import type { Detection, LastSession, Mood, Zone } from "@/lib/types";
 import { clutterPerZone, detect, FrameDiff, loadDetector, phoneInHand, snapshot } from "@/lib/vision";
 import { proposeZones } from "@/lib/zones";
 
-type Phase = "prep" | "loading" | "zoning" | "active" | "ending";
+type Phase = "prep" | "loading" | "zoning" | "stepback" | "active" | "ending";
 
 const LOOP_MS = 1500;
 
@@ -158,15 +158,28 @@ export default function Session() {
     );
   }
 
-  function lockIn() {
+  async function lockIn() {
     if (!profile) return;
     const v = videoRef.current!;
     resetLineMemory();
+    // Get the person out of the before picture, so where they stood doesn't look "cleaned" later.
+    setPhase("stepback");
+    show({ text: "Step out of the shot for a sec so I can snap the before pic", mood: "pointing" });
+    const until = performance.now() + 8000;
+    let found = detsRef.current;
+    while (performance.now() < until) {
+      await new Promise((r) => setTimeout(r, 700));
+      found = await detect(v).catch(() => found);
+      if (!found.some((d) => d.cls === "person" && d.score > 0.4)) break;
+    }
+    detsRef.current = found;
     beforeRef.current = snapshot(v);
     const diff = new FrameDiff();
-    diff.setBaseline(v);
+    // Anyone still in shot is masked out and filled in once they move.
+    const people = found.filter((d) => d.cls === "person" && d.score > 0.4).map((d) => d.box);
+    diff.setBaseline(v, people);
     diffRef.current = diff;
-    const engine = new TwinEngine(zones, clutterPerZone(detsRef.current, zones), profile.buddyName);
+    const engine = new TwinEngine(zones, clutterPerZone(found, zones), profile.buddyName);
     engineRef.current = engine;
     startRef.current = performance.now();
     // A free clean is used up once you lock in, even if you leave without tapping "done".
@@ -239,7 +252,7 @@ export default function Session() {
         says.push(...engine.cameraMoved(t));
         bumpedRef.current = 0;
       } else if (bumpedRef.current !== null && m.globalMotion < 0.05 && ++bumpedRef.current >= 2) {
-        diff.setBaseline(v);
+        diff.setBaseline(v, persons);
         engine.rebaseline();
         bumpedRef.current = null;
       }
@@ -359,7 +372,7 @@ export default function Session() {
 
       <div className="stage" style={{ display: phase === "prep" && !error ? "none" : undefined }}>
         <video ref={videoRef} playsInline muted autoPlay />
-        {(phase === "zoning" || phase === "active" || phase === "ending") &&
+        {(phase === "zoning" || phase === "stepback" || phase === "active" || phase === "ending") &&
           zones.map((z) => {
             const st = status[z.id];
             const cls = st === "done" ? "done" : z.id === nextId && phase === "active" ? "current" : "";
@@ -392,6 +405,7 @@ export default function Session() {
             </div>
           ))}
         {phase === "loading" && <div className="overlay-msg">loading...</div>}
+        {phase === "stepback" && <div className="overlay-msg">step out of the shot 📸</div>}
       </div>
 
       {phase === "prep" && (
