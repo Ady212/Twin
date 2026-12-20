@@ -6,8 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Buddy } from "@/components/Buddy";
 import { TwinEngine, type Say } from "@/lib/engine";
 import { pickLine, resetLineMemory } from "@/lib/lines";
-import { setMuted, speak, unlockSpeech } from "@/lib/speech";
-import { addSession, getProfile, sessionsLeft, today, type Profile } from "@/lib/store";
+import { isMuted, setMuted, speak, unlockSpeech } from "@/lib/speech";
+import { addSession, getProfile, sessionsLeft, today, updateSession, type Profile } from "@/lib/store";
 import type { Detection, LastSession, Mood, Zone } from "@/lib/types";
 import { clutterPerZone, detect, FrameDiff, loadDetector, phoneInHand, snapshot } from "@/lib/vision";
 import { proposeZones } from "@/lib/zones";
@@ -28,6 +28,7 @@ export default function Session() {
   const beforeRef = useRef("");
   const wakeRef = useRef<WakeLockSentinel | null>(null);
   const lastLineRef = useRef("");
+  const recordRef = useRef<{ index: number; day: string } | null>(null); // this session's entry in the clean history
   const bumpedRef = useRef<number | null>(null); // steady looks counted since the camera was bumped
 
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -60,6 +61,7 @@ export default function Session() {
     setProfile(p);
     setDebug(q.has("debug"));
     setTestVideo(q.has("video"));
+    setMutedState(isMuted());
     setLine(`Prop me up so I can see your whole room, then hit start. I'll split it into zones.`);
     /* eslint-enable react-hooks/set-state-in-effect */
     loadDetector().catch(() => {}); // start downloading the detector early
@@ -126,11 +128,14 @@ export default function Session() {
       await scan();
     } catch (e) {
       console.error(e);
+      stopCamera();
       setPhase("prep");
       setMood("unimpressed");
+      const denied = e instanceof DOMException && e.name === "NotAllowedError";
+      setLine(denied ? "I can't see a thing rn 👀 I need your camera for this one." : "Hmm, my eyes aren't working rn.");
       setError(
-        e instanceof DOMException && e.name === "NotAllowedError"
-          ? "I need the camera to see your room. Allow camera access in your browser settings and try again."
+        denied
+          ? "Allow camera access in your browser settings and try again."
           : "Couldn't start the camera. Try again, or try another browser (Safari on iPhone, Chrome on Android).",
       );
     }
@@ -164,6 +169,10 @@ export default function Session() {
     const engine = new TwinEngine(zones, clutterPerZone(detsRef.current, zones), profile.buddyName);
     engineRef.current = engine;
     startRef.current = performance.now();
+    // A free clean is used up once you lock in, even if you leave without tapping "done".
+    const day = today();
+    const index = addSession({ day, zones: zones.length, zonesDone: 0, seconds: 0, finished: false });
+    recordRef.current = { index, day };
     setPhase("active");
     show(engine.start());
   }
@@ -288,7 +297,11 @@ export default function Session() {
     const after = snapshot(v);
     const seconds = Math.floor((performance.now() - startRef.current) / 1000);
     const done = engine.doneCount;
-    addSession({ day: today(), zones: engine.zones.length, zonesDone: done, seconds, finished: done > 0 });
+    const rec = recordRef.current;
+    const record = { day: rec?.day ?? today(), zones: engine.zones.length, zonesDone: done, seconds, finished: done > 0 };
+    if (rec) updateSession(rec.index, record);
+    else addSession(record);
+    recordRef.current = null;
     const last: LastSession = {
       before: beforeRef.current,
       after,

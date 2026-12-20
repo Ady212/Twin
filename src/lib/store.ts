@@ -48,8 +48,20 @@ export const getProfile = () => read<Profile | null>(K.profile, null);
 export const saveProfile = (p: Profile) => write(K.profile, p);
 export const getSessions = () => read<SessionRecord[]>(K.sessions, []);
 
-export function addSession(s: SessionRecord) {
-  write(K.sessions, [...getSessions(), s]);
+/** Record a session; returns its index so it can be updated when it ends. */
+export function addSession(s: SessionRecord): number {
+  const all = getSessions();
+  write(K.sessions, [...all, s]);
+  return all.length;
+}
+
+/** Fill in a session recorded at lock in (falls back to adding it if it's gone). */
+export function updateSession(index: number, s: SessionRecord) {
+  const all = getSessions();
+  if (index >= 0 && index < all.length) {
+    all[index] = s;
+    write(K.sessions, all);
+  } else addSession(s);
 }
 
 export const isUnlimited = () => read<boolean>(K.unlimited, false);
