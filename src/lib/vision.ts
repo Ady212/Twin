@@ -113,6 +113,8 @@ export class FrameDiff {
   private ctx: CanvasRenderingContext2D;
   private base: Uint8ClampedArray | null = null;
   private prev: Uint8ClampedArray | null = null;
+  // 1 where the start picture shows the room itself, 0 where a person was standing in it.
+  private known: Uint8Array | null = null;
 
   constructor() {
     this.canvas = document.createElement("canvas");
@@ -138,9 +140,22 @@ export class FrameDiff {
     return g;
   }
 
-  setBaseline(src: HTMLVideoElement | HTMLCanvasElement) {
+  /**
+   * Take the start picture. Spots hidden behind a person are filled in later,
+   * the first time they're seen empty and still, so walking away from where you
+   * stood doesn't count as cleaning.
+   */
+  setBaseline(src: HTMLVideoElement | HTMLCanvasElement, persons: Box[] = []) {
     this.base = this.grab(src, true);
     this.prev = this.base;
+    this.known = new Uint8Array(this.base.length).fill(1);
+    for (let i = 0; i < this.known.length; i++) {
+      if (this.personAt(persons, (i % this.W) / this.W, Math.floor(i / this.W) / this.H)) this.known[i] = 0;
+    }
+  }
+
+  private personAt(persons: Box[], x: number, y: number) {
+    return persons.some((p) => x >= p.x - 0.03 && x <= p.x + p.w + 0.03 && y >= p.y - 0.03 && y <= p.y + p.h + 0.03);
   }
 
   /** Returns motion since last call and change since baseline, per zone, ignoring pixels covered by people. */
@@ -156,8 +171,20 @@ export class FrameDiff {
     for (let i = 0; i < cur.length; i++) if (Math.abs(cur[i] - prev[i]) > 25) moved++;
     const globalMotion = moved / cur.length;
 
-    const masked = (x: number, y: number) =>
-      persons.some((p) => x >= p.x - 0.03 && x <= p.x + p.w + 0.03 && y >= p.y - 0.03 && y <= p.y + p.h + 0.03);
+    const masked = new Uint8Array(cur.length);
+    for (let i = 0; i < cur.length; i++) {
+      if (this.personAt(persons, (i % W) / W, Math.floor(i / W) / H)) masked[i] = 1;
+    }
+    // Fill in start-picture spots a person was covering, once they're clear and still.
+    const known = this.known;
+    if (known && this.base) {
+      for (let i = 0; i < cur.length; i++) {
+        if (!known[i] && !masked[i] && Math.abs(cur[i] - prev[i]) <= 25) {
+          this.base[i] = cur[i];
+          known[i] = 1;
+        }
+      }
+    }
 
     const zoneMotion: number[] = [];
     const zoneChange: (number | null)[] = [];
@@ -175,7 +202,7 @@ export class FrameDiff {
           const i = y * W + x;
           total++;
           if (Math.abs(cur[i] - prev[i]) > 25) mv++;
-          if (!masked(x / W, y / H)) {
+          if (!masked[i] && (!known || known[i])) {
             visible++;
             if (Math.abs(cur[i] - base[i]) > 32) changed++;
           }
