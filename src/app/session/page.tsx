@@ -167,6 +167,33 @@ export default function Session() {
     show(engine.start());
   }
 
+  // Coming back after switching apps or locking the phone: the browser drops the screen
+  // wake lock, iPhones pause the video, and the camera can be shut off. Get it all back.
+  useEffect(() => {
+    if (phase !== "zoning" && phase !== "active") return;
+    const onVisible = async () => {
+      if (document.visibilityState !== "visible") return;
+      const v = videoRef.current;
+      const track = streamRef.current?.getVideoTracks()[0];
+      try {
+        if (track && track.readyState === "ended") await startCamera(facing);
+        else if (v?.paused) await v.play();
+      } catch (e) {
+        console.error(e);
+      }
+      if (!wakeRef.current || wakeRef.current.released) {
+        try {
+          wakeRef.current = (await navigator.wakeLock?.request("screen")) ?? null;
+        } catch {
+          /* not supported; fine */
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, facing]);
+
   // The watch loop: every 1.5 s look at the frame; run the detector when it's free.
   useEffect(() => {
     if (phase !== "active") return;

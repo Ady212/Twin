@@ -27,7 +27,12 @@ export default function Done() {
     setLeft(sessionsLeft());
     /* eslint-enable react-hooks/set-state-in-effect */
     if (p && l) {
-      makeShareImage(l, p.gender, d).then((blob) => setImg({ blob, url: URL.createObjectURL(blob) }));
+      makeShareImage(l, p.gender, d)
+        .then((blob) => setImg({ blob, url: URL.createObjectURL(blob) }))
+        .catch((e) => {
+          console.error(e);
+          setNote("Couldn't make the before and after picture on this browser.");
+        });
     }
   }, []);
 
@@ -51,9 +56,9 @@ export default function Done() {
       try {
         await navigator.share({ files: [file], text: "Room reset with my twin 🧹✨" });
         return;
-      } catch {
-        /* cancelled */
-        return;
+      } catch (e) {
+        // Closing the share sheet is fine; any other failure falls through to a download.
+        if (e instanceof DOMException && e.name === "AbortError") return;
       }
     }
     const a = document.createElement("a");
@@ -97,7 +102,7 @@ export default function Done() {
       {img ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={img.url} alt="Before and after" className="share-img" />
-      ) : (
+      ) : note ? null : (
         <div className="card center">making your before and after...</div>
       )}
 

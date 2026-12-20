@@ -119,10 +119,14 @@ export class FrameDiff {
     this.ctx = this.canvas.getContext("2d", { willReadFrequently: true })!;
   }
 
-  private grab(src: HTMLVideoElement | HTMLCanvasElement): Uint8ClampedArray {
-    const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.width;
-    const sh = src instanceof HTMLVideoElement ? src.videoHeight : src.height;
-    this.H = Math.max(1, Math.round((this.W * sh) / Math.max(sw, 1)));
+  private grab(src: HTMLVideoElement | HTMLCanvasElement, resize = false): Uint8ClampedArray {
+    // The size is fixed when the start photo is taken. If the phone rotates mid-session the
+    // frame gets squashed into the same size, so every comparison still lines up pixel for pixel.
+    if (resize) {
+      const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.width;
+      const sh = src instanceof HTMLVideoElement ? src.videoHeight : src.height;
+      this.H = Math.max(1, Math.round((this.W * sh) / Math.max(sw, 1)));
+    }
     if (this.canvas.width !== this.W || this.canvas.height !== this.H) {
       this.canvas.width = this.W;
       this.canvas.height = this.H;
@@ -135,7 +139,7 @@ export class FrameDiff {
   }
 
   setBaseline(src: HTMLVideoElement | HTMLCanvasElement) {
-    this.base = this.grab(src);
+    this.base = this.grab(src, true);
     this.prev = this.base;
   }
 
