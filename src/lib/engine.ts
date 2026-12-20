@@ -142,10 +142,6 @@ export class TwinEngine {
       if (personHere && moving) {
         z.workMs += dt;
         z.lastTouched = o.t;
-      } else if (moving && (o.zoneMotion[i] ?? 0) > 0.06) {
-        // Detector missed the person but something is clearly being moved here.
-        z.workMs += dt * 0.5;
-        z.lastTouched = o.t;
       }
       const c = o.zoneChange[i];
       if (c !== null && c !== undefined) z.change = c;
@@ -230,6 +226,14 @@ export class TwinEngine {
     }
     this.doubtZone = { id: zoneId, at: t };
     return [this.say("doubt", t, z, true)!];
+  }
+
+  /**
+   * The start photo was retaken (e.g. after the camera got bumped). Change is
+   * measured from the new picture, so forget the old change readings.
+   */
+  rebaseline() {
+    for (const z of this.zones) z.change = 0;
   }
 
   cameraMoved(t: number): Say[] {

@@ -112,3 +112,20 @@ describe("standing next to a zone", () => {
     expect(e.zones[1].status).toBe("done");
   });
 });
+
+describe("no person in frame", () => {
+  it("does not count motion as cleaning when nobody is there (TV, pet, curtains)", () => {
+    const e = new TwinEngine(zones, [0, 0, 0], "Zee");
+    run(e, 0, 60_000, () => ({ persons: [], zoneMotion: [0.3, 0, 0], zoneChange: [0.4, 0, 0] }));
+    expect(e.zones[0].workMs).toBe(0);
+    expect(e.zones[0].status).toBe("todo");
+  });
+
+  it("forgets change readings after a re-baseline", () => {
+    const e = new TwinEngine(zones, [0, 0, 0], "Zee");
+    e.step(obs(1000, { zoneChange: [0.5, 0.5, 0.5] }));
+    e.rebaseline();
+    expect(e.zones.every((z) => z.change === 0)).toBe(true);
+    expect(e.manualDone("z0", 2000)[0].event).toBe("doubt");
+  });
+});
