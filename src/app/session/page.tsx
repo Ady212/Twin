@@ -28,6 +28,7 @@ export default function Session() {
   const beforeRef = useRef("");
   const wakeRef = useRef<WakeLockSentinel | null>(null);
   const lastLineRef = useRef("");
+  const bumpedRef = useRef<number | null>(null); // steady looks counted since the camera was bumped
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [phase, setPhase] = useState<Phase>("prep");
@@ -223,7 +224,16 @@ export default function Session() {
       const m = diff.measure(v, engine.zones, persons);
       const phone = phoneInHand(d);
       const says: Say[] = [];
-      if (m.globalMotion > 0.6) says.push(...engine.cameraMoved(t));
+      // Camera bumped: say so, then retake the start picture once it's steady again,
+      // so the bump doesn't count as cleaning.
+      if (m.globalMotion > 0.6) {
+        says.push(...engine.cameraMoved(t));
+        bumpedRef.current = 0;
+      } else if (bumpedRef.current !== null && m.globalMotion < 0.05 && ++bumpedRef.current >= 2) {
+        diff.setBaseline(v);
+        engine.rebaseline();
+        bumpedRef.current = null;
+      }
       says.push(
         ...engine.step({
           t,
