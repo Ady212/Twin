@@ -6,13 +6,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Buddy } from "@/components/Buddy";
 import { TwinEngine, type Say } from "@/lib/engine";
 import { pickLine, resetLineMemory } from "@/lib/lines";
-import { setMuted, speak, unlockSpeech } from "@/lib/speech";
-import { addSession, getProfile, sessionsLeft, today, type Profile } from "@/lib/store";
+import { isMuted, setMuted, speak, unlockSpeech } from "@/lib/speech";
+import { addSession, getProfile, sessionsLeft, today, updateSession, type Profile } from "@/lib/store";
 import type { Detection, LastSession, Mood, Zone } from "@/lib/types";
 import { clutterPerZone, detect, FrameDiff, loadDetector, phoneInHand, snapshot } from "@/lib/vision";
 import { proposeZones } from "@/lib/zones";
 
-type Phase = "prep" | "loading" | "zoning" | "active" | "ending";
+type Phase = "prep" | "loading" | "zoning" | "stepback" | "active" | "ending";
 
 const LOOP_MS = 1500;
 
@@ -28,6 +28,7 @@ export default function Session() {
   const beforeRef = useRef("");
   const wakeRef = useRef<WakeLockSentinel | null>(null);
   const lastLineRef = useRef("");
+  const recordRef = useRef<{ index: number; day: string } | null>(null); // this session's entry in the clean history
   const bumpedRef = useRef<number | null>(null); // steady looks counted since the camera was bumped
 
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -60,6 +61,7 @@ export default function Session() {
     setProfile(p);
     setDebug(q.has("debug"));
     setTestVideo(q.has("video"));
+    setMutedState(isMuted());
     setLine(`Prop me up so I can see your whole room, then hit start. I'll split it into zones.`);
     /* eslint-enable react-hooks/set-state-in-effect */
     loadDetector().catch(() => {}); // start downloading the detector early
@@ -126,11 +128,14 @@ export default function Session() {
       await scan();
     } catch (e) {
       console.error(e);
+      stopCamera();
       setPhase("prep");
       setMood("unimpressed");
+      const denied = e instanceof DOMException && e.name === "NotAllowedError";
+      setLine(denied ? "I can't see a thing rn 👀 I need your camera for this one." : "Hmm, my eyes aren't working rn.");
       setError(
-        e instanceof DOMException && e.name === "NotAllowedError"
-          ? "I need the camera to see your room. Allow camera access in your browser settings and try again."
+        denied
+          ? "Allow camera access in your browser settings and try again."
           : "Couldn't start the camera. Try again, or try another browser (Safari on iPhone, Chrome on Android).",
       );
     }
@@ -153,20 +158,64 @@ export default function Session() {
     );
   }
 
-  function lockIn() {
+  async function lockIn() {
     if (!profile) return;
     const v = videoRef.current!;
     resetLineMemory();
+    // Get the person out of the before picture, so where they stood doesn't look "cleaned" later.
+    setPhase("stepback");
+    show({ text: "Step out of the shot for a sec so I can snap the before pic", mood: "pointing" });
+    const until = performance.now() + 8000;
+    let found = detsRef.current;
+    while (performance.now() < until) {
+      await new Promise((r) => setTimeout(r, 700));
+      found = await detect(v).catch(() => found);
+      if (!found.some((d) => d.cls === "person" && d.score > 0.4)) break;
+    }
+    detsRef.current = found;
     beforeRef.current = snapshot(v);
     const diff = new FrameDiff();
-    diff.setBaseline(v);
+    // Anyone still in shot is masked out and filled in once they move.
+    const people = found.filter((d) => d.cls === "person" && d.score > 0.4).map((d) => d.box);
+    diff.setBaseline(v, people);
     diffRef.current = diff;
-    const engine = new TwinEngine(zones, clutterPerZone(detsRef.current, zones), profile.buddyName);
+    const engine = new TwinEngine(zones, clutterPerZone(found, zones), profile.buddyName);
     engineRef.current = engine;
     startRef.current = performance.now();
+    // A free clean is used up once you lock in, even if you leave without tapping "done".
+    const day = today();
+    const index = addSession({ day, zones: zones.length, zonesDone: 0, seconds: 0, finished: false });
+    recordRef.current = { index, day };
     setPhase("active");
     show(engine.start());
   }
+
+  // Coming back after switching apps or locking the phone: the browser drops the screen
+  // wake lock, iPhones pause the video, and the camera can be shut off. Get it all back.
+  useEffect(() => {
+    if (phase !== "zoning" && phase !== "active") return;
+    const onVisible = async () => {
+      if (document.visibilityState !== "visible") return;
+      const v = videoRef.current;
+      const track = streamRef.current?.getVideoTracks()[0];
+      try {
+        if (track && track.readyState === "ended") await startCamera(facing);
+        else if (v?.paused) await v.play();
+      } catch (e) {
+        console.error(e);
+      }
+      if (!wakeRef.current || wakeRef.current.released) {
+        try {
+          wakeRef.current = (await navigator.wakeLock?.request("screen")) ?? null;
+        } catch {
+          /* not supported; fine */
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, facing]);
 
   // The watch loop: every 1.5 s look at the frame; run the detector when it's free.
   useEffect(() => {
@@ -203,7 +252,7 @@ export default function Session() {
         says.push(...engine.cameraMoved(t));
         bumpedRef.current = 0;
       } else if (bumpedRef.current !== null && m.globalMotion < 0.05 && ++bumpedRef.current >= 2) {
-        diff.setBaseline(v);
+        diff.setBaseline(v, persons);
         engine.rebaseline();
         bumpedRef.current = null;
       }
@@ -261,7 +310,11 @@ export default function Session() {
     const after = snapshot(v);
     const seconds = Math.floor((performance.now() - startRef.current) / 1000);
     const done = engine.doneCount;
-    addSession({ day: today(), zones: engine.zones.length, zonesDone: done, seconds, finished: done > 0 });
+    const rec = recordRef.current;
+    const record = { day: rec?.day ?? today(), zones: engine.zones.length, zonesDone: done, seconds, finished: done > 0 };
+    if (rec) updateSession(rec.index, record);
+    else addSession(record);
+    recordRef.current = null;
     const last: LastSession = {
       before: beforeRef.current,
       after,
@@ -319,7 +372,7 @@ export default function Session() {
 
       <div className="stage" style={{ display: phase === "prep" && !error ? "none" : undefined }}>
         <video ref={videoRef} playsInline muted autoPlay />
-        {(phase === "zoning" || phase === "active" || phase === "ending") &&
+        {(phase === "zoning" || phase === "stepback" || phase === "active" || phase === "ending") &&
           zones.map((z) => {
             const st = status[z.id];
             const cls = st === "done" ? "done" : z.id === nextId && phase === "active" ? "current" : "";
@@ -352,6 +405,7 @@ export default function Session() {
             </div>
           ))}
         {phase === "loading" && <div className="overlay-msg">loading...</div>}
+        {phase === "stepback" && <div className="overlay-msg">step out of the shot 📸</div>}
       </div>
 
       {phase === "prep" && (

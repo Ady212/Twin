@@ -2,7 +2,14 @@
 
 import type { Gender } from "./types";
 
-let muted = false;
+const MUTE_KEY = "twin.muted";
+let muted = (() => {
+  try {
+    return typeof window !== "undefined" && localStorage.getItem(MUTE_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
 let voice: SpeechSynthesisVoice | null = null;
 
 const FEMALE = /female|samantha|serena|martha|kate|karen|moira|tessa|fiona|victoria|zira|susan|libby|sonia|hazel|google uk english female|aria|jenny/i;
@@ -43,7 +50,15 @@ export function speak(text: string) {
   speechSynthesis.speak(u);
 }
 
+export const isMuted = () => muted;
+
+/** Mute or unmute Twin's voice; remembered on this phone. */
 export function setMuted(m: boolean) {
   muted = m;
+  try {
+    localStorage.setItem(MUTE_KEY, m ? "1" : "0");
+  } catch {
+    /* private mode; fine */
+  }
   if (m && typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
 }
